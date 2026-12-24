@@ -212,6 +212,7 @@ details>*{box-sizing:border-box}
 .pp-tcol h4{color:#034C8C;font-size:20px;line-height:1.1;letter-spacing:-.7px;font-weight:600;margin:0 0 5px;padding-top:6px}.pp-tcol p{margin:0 0 7px}
 .pp-prop{border-bottom:2px solid #034C8C;width:4.6in;padding:4px 20px;font-size:15px;margin-bottom:.4in}
 .pp-dayblk{font-size:15px;margin:0 0 24px;break-inside:avoid}.pp-dayblk ul{margin:8px 0 0;padding-left:44px}.pp-dayblk li{margin:3px 0}
+.dense-sched .pp-dayblk{margin-bottom:13px}.dense-sched .pp-dayblk ul{margin-top:5px}.pp-per{display:inline-flex;flex-direction:column;font-size:14.5px;line-height:1.45}
 .pp-price .pp-body{padding-top:.42in}
 .pr{display:flex;flex-wrap:wrap;gap:6px 14px;margin:0 0 9px}
 .pf{font-size:15.5px;line-height:1.35}.pf b{color:#034C8C;font-weight:600;letter-spacing:-.35px}.pf u{display:inline-block;text-decoration:none;border-bottom:1px solid #034C8C;margin:0 6px;padding:0 4px;font-size:14.5px;text-align:center}
@@ -1538,11 +1539,16 @@ function fmtDate(iso){ if(!iso) return ""; const d=new Date(iso+"T12:00:00"); re
 function prop(){
   if(!quote.proposal) quote.proposal={};
   const P=quote.proposal;
-  const D={contact:"", snow:"", bin:"", compost:"", supplies:null, additional:null, showHours:false, showWeekly:false, date:todayISO(), start:"", cleanDays:[0,0,0,0,0,0,0], trashDays:[0,0,0,0,0,0,0], schedule:["","","","","","",""], notes:null, pwTiers:{}, show:{about:true,services:true,terms:true}};
+  const D={contact:"", snow:"", bin:"", compost:"", supplies:null, additional:null, showHours:null, showWeekly:false, pwMonthly:false, dayHours:["","","","","","",""], date:todayISO(), start:"", cleanDays:[0,0,0,0,0,0,0], trashDays:[0,0,0,0,0,0,0], schedule:["","","","","","",""], notes:null, pwTiers:{}, show:{about:true,services:true,terms:true}};
   for(const k in D){ if(!(k in P)) P[k]=clone(D[k]); }
   if(!P.show) P.show=clone(D.show);
   return P;
 }
+/* prevailing wage proposals follow Fleck Free's prevailing wage sample: hours by day, weekly price by period */
+function isPW(){ return quote.lines.some(l=>l.type==="pw"||l.type==="pwm"); }
+function hoursOn(){ const h=prop().showHours; return h==null?isPW():!!h; }
+function periodName(t){ const m=/^months?\s+(.+)$/i.exec(t||""); return m?m[1]+" Months":String(t||""); }
+function supplyNote(t){ return !t?"":/^provided by the customer$/i.test(t)?"This contract does not include cleaning supplies.":/^included$/i.test(t)?"This contract includes cleaning supplies.":"Cleaning supplies: "+t.replace(/\.$/,"")+"."; }
 function pText(){ return Object.assign({}, START_RULES.proposal, rules.proposal||{}); }
 function parseSections(t){
   const out=[]; let cur=null;
@@ -1560,14 +1566,14 @@ function hoursPerWeek(l){
   return 0;
 }
 function autoNotes(){
-  const L=quote.lines, P=prop(), out=[];
-  if(P.showHours){
+  const L=quote.lines, out=[];
+  if(isPW()) return ""; // hours, prices and supplies are filled in from the price
+  if(hoursOn()){
     const hrs=L.filter(l=>["pw","steady"].includes(l.type)).reduce((a,l)=>a+hoursPerWeek(l),0);
     if(hrs>0) out.push(+hrs.toFixed(1)+" hours of cleaning per week.");
     const mh=L.filter(l=>l.type==="pwm").reduce((a,l)=>a+hoursPerWeek(l),0);
     if(mh>0) out.push(+mh.toFixed(1)+" hours of maintenance per week.");
   }
-  if(L.some(l=>l.type==="pw"||l.type==="pwm")) out.push("Prevailing wage pricing goes up as each worker's time on the job moves into the next period, as shown in the price table.");
   if(L.some(l=>calc(l).recurring)) out.push("Pricing excludes legal holidays and vacation days.");
   return out.join("\n");
 }
@@ -1576,7 +1582,7 @@ function autoSupplies(){
   const ours=l=>l.type==="steady"?l.v.supplies==="ours":supHr(l.v)>0;
   return L.every(ours)?"Included":L.some(ours)?"":"Provided by the customer";
 }
-function autoAdditional(){ return n(prop().snow)>0?"Snow removal and salt distribution before onset of snowfall. Note, snow removal is a separate fee.":""; }
+function autoAdditional(){ return n(prop().snow)>0?(isPW()?"Snow removal and salt distribution before onset of snowfall.":"Snow removal and salt distribution before onset of snowfall. Note, snow removal is a separate fee."):""; }
 function propNotes(){ const P=prop(); return P.notes==null?autoNotes():P.notes; }
 function propPricing(){
   const P=prop(), out={pw:[],rec:[],one:[],recTotal:0};
@@ -1598,13 +1604,21 @@ function propPricing(){
 /* model shared by the preview, PDF and Word */
 function propModel(){
   const P=prop(), T=pText(), pr=propPricing();
-  const sched=P.schedule.map((t,i)=>({day:DAYS[i], tasks:String(t||"").split(/\n|,/).map(x=>x.trim()).filter(Boolean)})).filter(d=>d.tasks.length);
-  return {
+  const pw=isPW(), hrs=hoursOn(), hp=x=>+(+x).toFixed(2);
+  const sched=P.schedule.map((t,i)=>{ const h=pw&&hrs?n(P.dayHours[i]):0; return {day:DAYS[i]+(h>0?` - ${hp(h)} Hour${h===1?"":"s"}`:""), hours:h, tasks:String(t||"").split(/\n|,/).map(x=>x.trim()).filter(Boolean)}; }).filter(d=>d.tasks.length||d.hours>0);
+  const sup=P.supplies==null?autoSupplies():P.supplies, wkHrs=quote.lines.reduce((a,l)=>a+hoursPerWeek(l),0), multi=pr.pw.length>1;
+  const pwNotes=[];
+  if(pw){
+    if(hrs){ if(multi||pr.rec.length) quote.lines.forEach(l=>{ const h=hoursPerWeek(l); if(h>0) pwNotes.push(`${l.name||TYPES[l.type].short}: ${hp(h)} Hours per Week`); }); else if(wkHrs>0) pwNotes.push(`${hp(wkHrs)} Hours ${quote.lines.some(l=>l.type==="pwm")?"Maintenance":"Cleaning"} per Week`); }
+    if(!multi&&!pr.rec.length) pr.pw.forEach(p=>p.rows.filter(r=>r.on).forEach(r=>pwNotes.push(`${periodName(r.label)}: ${money(r.weekly,2)}/weekly`)));
+    if(supplyNote(sup)) pwNotes.push(supplyNote(sup));
+  }
+  return { pw, pwMonthly:!!P.pwMonthly, multi, schedTitle:(quote.property||"[Address]")+(hrs&&wkHrs>0?` - ${hp(wkHrs)} ${quote.lines.every(l=>l.type==="pwm")?"Maintenance hours":quote.lines.some(l=>l.type==="pwm")?"hours":"Cleaning hours"} weekly`:""),
     title:"Project Proposal", client:quote.client||"", contact:P.contact||"", property:quote.property||"",
     date:fmtDate(P.date), start:fmtDate(P.start), cleanDays:P.cleanDays, trashDays:P.trashDays, sched,
     additional:String(P.additional==null?autoAdditional():P.additional).split(/\n/).map(x=>x.trim()).filter(Boolean),
-    supplies:P.supplies==null?autoSupplies():P.supplies, snow:n(P.snow), bin:n(P.bin), compost:n(P.compost), showWeekly:!!P.showWeekly, showHours:!!P.showHours,
-    notes:propNotes().split(/\n/).map(x=>x.trim()).filter(Boolean), pricing:pr,
+    supplies:pw?"":sup, snow:n(P.snow), bin:n(P.bin), compost:n(P.compost), showWeekly:!!P.showWeekly, showHours:hrs,
+    notes:pwNotes.concat(propNotes().split(/\n/).map(x=>x.trim()).filter(Boolean)), pricing:pr,
     show:P.show, T, about:paras(T.about), services:parseSections(T.services), terms:parseSections(T.terms), agree:T.agreement
   };
 }
@@ -1636,11 +1650,11 @@ function propDocHTML(){
   if(M.show.about) h+=page("about","A Sneak Peek Into Fleck Free",`<div class="pp-2col">${M.about.map(p=>`<p>${e(p)}</p>`).join("")}<div class="pp-tag">${e(M.T.tagline)}</div></div>`,"pp-about");
   if(M.show.services) h+=page("services","Fleck Free Services",M.services.map(x=>`<div class="pp-svc"><img src="${ASSETS[svcIcon(x.title)]}" alt=""><div><h3>${e(x.title)}:</h3>${x.paras.map(p=>`<p>${e(p)}</p>`).join("")}</div></div>`).join(""));
   if(M.show.terms){ const C=termColumns(M.terms); for(let i=0;i<C.length;i+=2) h+=page("terms","Terms and Conditions",`<div class="pp-tcols"><div class="pp-tcol">${C[i]}</div><div class="pp-tcol">${C[i+1]||""}</div></div>`); }
-  let w=`<h3 class="big">Property to be maintained:</h3><div class="pp-prop">${e(M.property||"[Address]")}</div>`;
-  const day=(t,L)=>`<div class="pp-dayblk"><b>${e(t)}</b><ul>${L.map(x=>`<li>${e(x)}</li>`).join("")}</ul></div>`;
+  let w=M.pw?`<div class="pp-dayblk"><b>${e(M.schedTitle)}</b></div>`:`<h3 class="big">Property to be maintained:</h3><div class="pp-prop">${e(M.property||"[Address]")}</div>`;
+  const day=(t,L)=>`<div class="pp-dayblk"><b>${e(t)}</b>${L.length?`<ul>${L.map(x=>`<li>${e(x)}</li>`).join("")}</ul>`:""}</div>`;
   w+=M.sched.length?M.sched.map(d=>day(d.day,d.tasks)).join(""):`<p>A detailed schedule will be provided once the signed contract is received.</p>`;
-  if(M.additional.length) w+=day("Additional Services",M.additional);
-  h+=page("schedule","Schedule and Work Force",w);
+  if(M.additional.length) w+=M.pw?`<div class="pp-dayblk" style="padding-top:12px">${M.additional.map(e).join("<br>")}</div>`:day("Additional Services",M.additional);
+  h+=page("schedule","Schedule and Work Force",w,M.pw?"dense-sched":"");
   // price sheet
   let s=`<h3 class="ps">Locations &amp; Service Inclusions Are Listed below:</h3><div class="pr">${fld("Property to be maintained:",e(M.property||"[Address]"),"",260)}</div>`;
   if(P.rec.length){
@@ -1649,9 +1663,11 @@ function propDocHTML(){
     if(M.showWeekly) s+=`<div class="pr">${fld(P.pw.length?"Total for these services per week:":"Total price per week:",money(P.recTotal/WEEKS,2),"Plus sales tax.",80)}</div>`;
   }
   P.pw.forEach(p=>{
-    const rows=p.rows.filter(r=>r.on).map(r=>({c:[e(r.label),money(r.weekly,2),money(r.monthly,2)]}));
-    if(p.flat) rows.push({c:["Additional monthly fees","",money(p.flat,2)]});
-    s+=`<div class="pp-tcap">${e(p.name)}${M.showHours?`: ${+p.hours} hours per week`:""} <small>(plus sales tax)</small></div>`+tbl(["Period","Total price per week","Total price per month"],rows);
+    const on=p.rows.filter(r=>r.on), per=k=>on.length?`<span class="pp-per">${on.map(r=>`<span>${e(periodName(r.label))}: ${money(r[k],2)} ${k}</span>`).join("")}</span>`:"";
+    if(M.multi||P.rec.length) s+=`<div class="pp-tcap">${e(p.name)}</div>`;
+    s+=`<div class="pr">${fld("Total price per month:",M.pwMonthly?"By period":"---------------","Plus sales tax.",80)}${M.pwMonthly?per("monthly"):""}</div>`;
+    s+=`<div class="pr">${fld("Total price per week:",on.length?"By period":"","Plus sales tax.",80)}${per("weekly")}</div>`;
+    if(p.flat) s+=`<div class="pr">${fld("Additional monthly fees:",money(p.flat,2),"Plus sales tax.",80)}</div>`;
   });
   if(P.one.length) s+=`<div class="pp-tcap">One-time services</div>`+tbl(["Service"].concat(M.showHours?["Details"]:[],["Price"]),P.one.map(r=>({c:[e(r.name)].concat(M.showHours?[e(r.detail)]:[],[money(r.price,2)])})))+`<p class="pp-small">Plus sales tax.</p>`;
   const opt=[]; if(M.snow>0) opt.push(fld("Individual snow removal price:",money(M.snow,2))); if(M.bin>0) opt.push(fld("Next day bin return price:",money(M.bin,2))); if(M.compost>0) opt.push(fld("Composting service price:",money(M.compost,2))); if(M.supplies) opt.push(fld("Cleaning supplies:",e(M.supplies)));
@@ -1661,7 +1677,7 @@ function propDocHTML(){
   if(cnt(M.trashDays)) s+=`<div class="pr">${fld("Trash organization schedule:",cnt(M.trashDays),`day${cnt(M.trashDays)>1?"s":""} per week for consistent maintenance services.`,40)}</div><p class="pp-small"><b>Includes:</b> organization of rubbish &amp; curbside trash bags based on sanitation removal services.</p>${days(M.trashDays)}`;
   s+=`<div class="pp-notes"><b>Notes:</b>${M.notes.length?`<ul>${M.notes.map(x=>`<li>${e(x)}</li>`).join("")}</ul>`:""}</div>
     <div class="pp-end"><p class="pp-agree">${e(M.agree)}</p><div class="pp-sign"><span><b>Client Signature:</b><u></u></span><span><b>Fleck Free:</b><u></u></span><span><b>Date:</b><u></u></span><span><b>Date:</b><u>${e(M.date)}</u></span></div></div>`;
-  h+=page("price","Price Sheet",s,"pp-price"+(P.pw.length?" dense":""));
+  h+=page("price","Price Sheet",s,"pp-price"+(M.multi||P.rec.length||P.one.length||P.pw.some(p=>p.rows.filter(r=>r.on).length>3)?" dense":""));
   h+=`<section class="pp-page pp-full"><img src="${ASSETS.closing}" alt="Thank you for considering Fleck Free. Next steps: review the proposal, contact us with any questions, then sign and return the agreement."></section>`;
   return h+`</div>`;
 }
@@ -1703,10 +1719,10 @@ async function propWord(){
     cell([P([new ImageRun({data:pics[svcIcon(x.title)],transformation:{width:92,height:104}})],{after:0})],{w:20,top:true,pad:150}), cell([P(x.title+":",{bold:true,size:28,color:BLUE,after:100})].concat(x.paras.map(p=>P(p,{size:20,after:60}))),{w:80,top:true,pad:150})]}))})]));
   if(M.show.terms){ const k=[]; M.terms.forEach(t=>{ if(t.title) k.push(P(t.title+":",{bold:true,size:25,color:BLUE,before:140,after:50,keep:true})); t.paras.forEach(p=>k.push(P(p,{size:16,after:80}))); }); S.push(sec("terms",k,{cols:true})); }
   // schedule
-  const w=[P("Property to be maintained:",{bold:true,size:32,color:BLUE,after:80}),P([{text:M.property||"[Address]",underline:{}}],{size:22,after:260})];
+  const w=M.pw?[P(M.schedTitle,{bold:true,size:22,after:200})]:[P("Property to be maintained:",{bold:true,size:32,color:BLUE,after:80}),P([{text:M.property||"[Address]",underline:{}}],{size:22,after:260})];
   const day=(t,L)=>{ w.push(P(t,{bold:true,size:22,before:200,after:80,keep:true})); L.forEach(x=>w.push(P(x,{bullet:true,size:22,after:40}))); };
   if(M.sched.length) M.sched.forEach(d=>day(d.day,d.tasks)); else w.push(P("A detailed schedule will be provided once the signed contract is received.",{size:22}));
-  if(M.additional.length) day("Additional Services",M.additional);
+  if(M.additional.length){ if(M.pw) M.additional.forEach((x,i)=>w.push(P(x,{size:22,before:i?0:280,after:40}))); else day("Additional Services",M.additional); }
   S.push(sec("schedule",w));
   // price sheet
   const k=[P("Locations & Service Inclusions Are Listed below:",{bold:true,size:29,color:LIGHT,after:140}),F("Property to be maintained:",M.property||"[Address]")], cap=t=>P(t,{bold:true,size:22,color:BLUE,before:80,after:60,keep:true}), tax=()=>P("Plus sales tax.",{size:17,color:BLUE,before:40,after:100});
@@ -1715,8 +1731,11 @@ async function propWord(){
     k.push(F(PR.pw.length?"Total for these services per month:":"Total price per month:",money(PR.recTotal,2),"Plus sales tax."));
     if(M.showWeekly) k.push(F(PR.pw.length?"Total for these services per week:":"Total price per week:",money(PR.recTotal/WEEKS,2),"Plus sales tax."));
   }
-  PR.pw.forEach(p=>{ const rows=p.rows.filter(r=>r.on).map(r=>({c:[r.label,money(r.weekly,2),money(r.monthly,2)]})); if(p.flat) rows.push({c:["Additional monthly fees","",money(p.flat,2)]});
-    k.push(cap(p.name+(M.showHours?`: ${+p.hours} hours per week`:"")),table(["Period","Total price per week","Total price per month"],rows),tax()); });
+  PR.pw.forEach(p=>{ const on=p.rows.filter(r=>r.on), per=kk=>on.forEach(r=>k.push(P(`${periodName(r.label)}: ${money(r[kk],2)} ${kk}`,{size:20,after:30}))), gap=()=>k.push(P("",{after:40,size:6}));
+    if(M.multi||PR.rec.length) k.push(cap(p.name));
+    k.push(F("Total price per month:",M.pwMonthly?"By period":"---------------","Plus sales tax.")); if(M.pwMonthly){ per("monthly"); gap(); }
+    k.push(F("Total price per week:",on.length?"By period":"","Plus sales tax.")); per("weekly"); gap();
+    if(p.flat) k.push(F("Additional monthly fees:",money(p.flat,2),"Plus sales tax.")); });
   if(PR.one.length) k.push(cap("One-time services"),table(["Service"].concat(M.showHours?["Details"]:[],["Price"]),PR.one.map(r=>({c:[r.name].concat(M.showHours?[r.detail]:[],[money(r.price,2)])}))),tax());
   if(M.snow>0) k.push(F("Individual snow removal price:",money(M.snow,2))); if(M.bin>0) k.push(F("Next day bin return price:",money(M.bin,2))); if(M.compost>0) k.push(F("Composting service price:",money(M.compost,2))); if(M.supplies) k.push(F("Cleaning supplies:",M.supplies));
   k.push(F("Date entering contract:",M.start));
@@ -1768,25 +1787,30 @@ function renderProposal(){
   const nf=(k,l)=>`<label class="f"><span>${l} <small>$</small></span><input type="number" step="any" min="0" data-p="${k}" value="${esc(P[k])}" ${dis}></label>`;
   h+=`<div class="rsub">Price sheet</div><p class="hint" style="margin:0 0 6px">Leave a price blank to leave it out.</p><div class="pgrid">${nf("snow","Snow removal, each")}${nf("bin","Next day bin return")}${nf("compost","Composting")}</div>
     <label class="f"><span>Cleaning supplies</span><input type="text" id="pSupplies" list="supList" value="${esc(P.supplies==null?autoSupplies():P.supplies)}" ${dis}></label><datalist id="supList"><option value="Included"><option value="Included, except the first order"><option value="Billed separately"><option value="Provided by the customer"></datalist>
-    ${chk('data-pflag="showWeekly"',P.showWeekly,"Show the weekly price")}${chk('data-pflag="showHours"',P.showHours,"Show hours to the customer")}`;
+    ${pr.pw.length?chk('data-pflag="pwMonthly"',P.pwMonthly,"Show the monthly price for prevailing wage"):""}${!pr.pw.length||pr.rec.length?chk('data-pflag="showWeekly"',P.showWeekly,pr.pw.length?"Show the weekly price for other services":"Show the weekly price"):""}${chk('data-pflag="showHours"',hoursOn(),"Show hours to the customer")}`;
   h+=`<div class="rsub">Service days</div><p class="hint" style="margin:0 0 4px">Cleaning and maintenance</p>${days("cleanDays")}<p class="hint" style="margin:8px 0 4px">Trash organization</p>${days("trashDays")}`;
   h+=`<div class="rsub">Work schedule by day</div><p class="hint" style="margin:0 0 6px">One task per line. Leave a day blank to skip it. If all are blank, the proposal says a schedule will follow.</p>`;
-  h+=DAYS.map((d,i)=>`<label class="f"><span>${d}</span><textarea rows="2" data-psched="${i}" ${dis} placeholder="e.g. Trash and recycling removal">${esc(P.schedule[i])}</textarea></label>`).join("");
+  const pwf=pr.pw.length>0; if(pwf) h+=`<p class="hint" id="pHrsHint" style="margin:0 0 6px">${dayHoursHint()}</p>`;
+  h+=DAYS.map((d,i)=>(pwf?`<label class="f"><span>${d} hours</span><input type="number" step="any" min="0" data-pdayh="${i}" value="${esc(P.dayHours[i])}" ${dis}></label>`:"")+`<label class="f"><span>${d}${pwf?" tasks":""}</span><textarea rows="2" data-psched="${i}" ${dis} placeholder="e.g. Trash and recycling removal">${esc(P.schedule[i])}</textarea></label>`).join("");
   h+=`<label class="f"><span>Additional services (one per line)</span><textarea rows="2" id="pAdd" ${dis}>${esc(P.additional==null?autoAdditional():P.additional)}</textarea></label>`;
-  h+=`<div class="rsub">Notes</div><label class="f"><span>One note per line</span><textarea rows="5" id="pNotes" ${dis}>${esc(propNotes())}</textarea></label>
-    ${ro?"":`<button class="btn small" id="pNotesReset">Rebuild notes from the price</button>`}`;
+  if(pwf) h+=`<div class="rsub">Notes</div><p class="hint" style="margin:0 0 6px">Hours, prices and supplies are added to the notes for you. Add anything else here.</p>`;
+  h+=`${pwf?"":`<div class="rsub">Notes</div>`}<label class="f"><span>One note per line</span><textarea rows="5" id="pNotes" ${dis}>${esc(propNotes())}</textarea></label>
+    ${ro||pwf?"":`<button class="btn small" id="pNotesReset">Rebuild notes from the price</button>`}`;
   h+=cuHistory().replace('<button class="btn" id="cuOpenBtn">Send to ClickUp</button>','');
   h+=`<div class="rsub">Include</div>${chk('data-pshow="about"',P.show.about,"About Fleck Free")}${chk('data-pshow="services"',P.show.services,"Our services")}${chk('data-pshow="terms"',P.show.terms,"Terms and conditions")}
     <p class="hint">Company text and terms are set in Service rules → Proposal text.</p>`;
   $("#propForm").innerHTML=h;
   renderPropPreview();
 }
+function dayHoursHint(){ const P=prop(), a=P.dayHours.reduce((x,h)=>x+n(h),0), w=quote.lines.reduce((x,l)=>x+hoursPerWeek(l),0), f=x=>+x.toFixed(2);
+  return a>0&&Math.abs(a-w)>0.01?`<b>The daily hours add up to ${f(a)}, but the price is for ${f(w)} hours a week.</b>`:`The price is for ${f(w)} hours a week. Split them by day.`; }
 let pvTimer=null;
 function renderPropPreview(){ clearTimeout(pvTimer); pvTimer=setTimeout(()=>{ const b=$("#propPreview"); b.innerHTML=propDocHTML(); const z=Math.min(1,(b.clientWidth-36)/816); if(z>0) b.firstChild.style.zoom=z; },60); }
 document.addEventListener("input",e=>{
   const t=e.target; if(!t.closest||!t.closest("#propForm")) return;
   const P=prop();
   if(t.dataset.p){ P[t.dataset.p]=t.value; if(t.dataset.p==="snow"&&P.additional==null) $("#pAdd").value=autoAdditional(); }
+  else if(t.dataset.pdayh){ P.dayHours[+t.dataset.pdayh]=t.value; $("#pHrsHint").innerHTML=dayHoursHint(); }
   else if(t.dataset.psched){ P.schedule[+t.dataset.psched]=t.value; }
   else if(t.id==="pNotes"){ P.notes=t.value; }
   else if(t.id==="pSupplies"){ P.supplies=t.value; }
